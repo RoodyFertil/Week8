@@ -1,190 +1,208 @@
-# PawPal+ (Module 2 Project)
+# PawPal+ Planner: an AI agent that plans pet care and checks its own work
 
-**PawPal+** is a Streamlit app that helps a busy pet owner plan care tasks (walks, feeding, meds, enrichment, grooming) across multiple pets. It sorts tasks by time, filters them, repeats daily and weekly tasks automatically, warns about scheduling conflicts, and builds a daily plan that fits the owner's available time and explains every choice.
+PawPal+ Planner lets a pet owner type what they need in plain English ("Feed Mochi breakfast at 7:40",
+"I adopted a kitten named Pepper; feed her at 8 every day") and get back a **proposed** change to their
+pet-care schedule. An AI agent makes the changes on a copy of the schedule, the code checks the result for
+overlaps and time-budget problems, the agent fixes what it caused, and **nothing changes until the owner
+approves**. If a problem can't be fixed, the app says so instead of pretending it worked.
 
-## Scenario
+Why it matters: most "AI assistant" demos let the model act directly and trust whatever it says. Here the model
+only proposes. Deterministic code checks the result, and a person makes the final call.
 
-A busy pet owner needs help staying consistent with pet care. They want an assistant that can:
+## Base project: PawPal+ (Module 2)
 
-- Track pet care tasks (walks, feeding, meds, enrichment, grooming, etc.)
-- Consider constraints (time available, priority, owner preferences)
-- Produce a daily plan and explain why it chose that plan
+This extends my **Module 2 project, PawPal+** ([original repo](https://github.com/RoodyFertil/Week4)). PawPal+
+was a Streamlit app for planning pet-care tasks across several pets. It sorted and filtered tasks, repeated
+daily and weekly tasks automatically, warned about overlapping tasks, and built a daily plan that fit the
+owner's available minutes and explained each choice. It had no AI: every task was entered by hand through a form.
+The original README is kept at [`docs/module2_README.md`](docs/module2_README.md).
 
-## Features
+**What's new in this version:** an agentic planner (`agent.py`), OpenAI and offline model providers
+(`llm.py`), guardrails (`guardrails.py`), a planner panel in the app and a CLI, 39 new tests, a 15-scenario
+evaluation with consistency runs, structured run logs, an architecture diagram and a model card.
 
-- **Owner, multiple pets, and tasks**: each task has a start time, duration, priority, repeat frequency, due date, and completion status.
-- **Sorting by time**: tasks are listed chronologically by date, then start time.
-- **Filtering**: by pet, by completion status, or by due date, in any combination.
-- **Daily and weekly recurrence**: completing a repeating task automatically creates the next one, due 1 or 7 days after the later of its due date and the day it was completed (so finishing an overdue daily task schedules the next one for tomorrow, not another missed day).
-- **Conflict warnings**: overlapping tasks are flagged with a readable warning, including tasks for *different* pets, since one owner can't be in two places at once.
-- **Time-budgeted daily plan**: picks the highest-priority tasks that fit the owner's available minutes, lists what was left out and why, and explains each scheduled task.
-- **Overdue carry-over**: an unfinished task from an earlier day still shows up in today's plan, marked "overdue."
-- **Input validation**: bad times (`25:00`, `noon`), non-positive durations, unknown priorities, tasks running past midnight, and duplicate pet names are rejected with a clear message instead of crashing.
+## Architecture overview
 
-## Project structure
+![Architecture](assets/architecture.png)
 
-| File | Purpose |
-|------|---------|
-| `pawpal_system.py` | Logic layer: `Task`, `Pet`, `Owner`, `Scheduler`, plus `DailyPlan`/`PlanItem` results |
-| `main.py` | CLI demo that exercises every feature in the terminal |
-| `app.py` | Streamlit UI wired to the logic layer |
-| `tests/test_pawpal.py` | Automated pytest suite |
-| `diagrams/uml_draft.mmd` | Phase 1 draft class diagram (the initial four-class design) |
-| `diagrams/uml_final.mmd` | Mermaid class diagram of the final design (`assets/uml_final.png` is a rendered copy) |
+Source: [`diagrams/architecture.mmd`](diagrams/architecture.mmd).
 
-## Getting started
+1. **Input:** the owner types a request in the Streamlit app or the CLI. Empty or overlong requests are
+   refused before any model is called.
+2. **Plan and act:** `PlannerAgent` sends the request, a snapshot of the pets and today's tasks, and seven tool
+   definitions to the model. The model calls tools (`add_task`, `move_task`, `check_plan`, ...). Every tool runs
+   against a **sandbox copy** of the owner's data and validates its arguments. A bad call comes back to the
+   model as an error message instead of crashing the app.
+3. **Check (by code):** when the model calls `finish`, the agent rebuilds the day's plan with the original
+   PawPal+ `Scheduler` and looks for problems *this request* caused: overlaps, tasks that don't fit the time
+   budget, and existing tasks pushed out of the plan.
+4. **Revise:** if there are problems, they go back to the model, which gets up to two more tries. Anything
+   still wrong is reported as `needs_review`.
+5. **Human review:** the owner sees the proposed changes, any unresolved problems, a self-check score and every
+   tool call, then approves or discards. Approving fails safely if the schedule changed in the meantime.
+6. **Logging and testing:** every run is appended to `logs/agent_runs.jsonl`. pytest drives the agent with a
+   scripted fake model, and `evaluation/run_eval.py` scores the full pipeline on fixed scenarios.
 
-### Setup
+The model can be **OpenAI** (real LLM, tool calling) or the **offline planner**, a rule-based stand-in with no
+AI that needs no key. The offline planner exists so anyone can run the app, tests and evaluation, and the UI
+always shows which one is in use.
+
+## Setup
+
+Python 3.10 or newer.
 
 ```bash
+git clone https://github.com/RoodyFertil/applied-ai-system-project.git
+cd applied-ai-system-project
 python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### Run
+To use the real model, set an OpenAI key. Without one, everything runs on the offline planner.
 
 ```bash
-python main.py          # CLI demo
-streamlit run app.py    # web app
+export OPENAI_API_KEY="sk-..."     # Windows PowerShell: $env:OPENAI_API_KEY="sk-..."
+export OPENAI_MODEL="gpt-4o-mini"  # optional; any OpenAI chat model with tool calling
 ```
 
-## 🖥️ Sample Output
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPENAI_API_KEY` | unset | Turns on the OpenAI provider |
+| `OPENAI_MODEL` | `gpt-4o-mini` | Model name |
+| `PAWPAL_PROVIDER` | `openai` if a key is set, else `offline` | Force `openai` or `offline` |
+| `PAWPAL_LOG_DIR` | `logs` | Where `agent_runs.jsonl` is written |
 
-Output of `python main.py`:
-
-```
-All tasks (as entered)
-----------------------
-  18:00-18:30  Mochi  Evening walk       high   daily  2026-11-01  [todo]
-  07:30-08:00  Mochi  Morning walk       high   daily  2026-11-01  [todo]
-  08:15-08:20  Mochi  Heartworm pill     medium once   2026-11-01  [todo]
-  19:00-19:15  Luna   Brush fur          low    weekly 2026-11-01  [todo]
-  07:45-07:55  Luna   Breakfast          high   daily  2026-11-01  [todo]
-  12:00-12:20  Luna   Laser-toy play     medium daily  2026-11-01  [todo]
-
-Today's Schedule (sorted by time)
----------------------------------
-  07:30-08:00  Mochi  Morning walk       high   daily  2026-11-01  [todo]
-  07:45-07:55  Luna   Breakfast          high   daily  2026-11-01  [todo]
-  08:15-08:20  Mochi  Heartworm pill     medium once   2026-11-01  [todo]
-  12:00-12:20  Luna   Laser-toy play     medium daily  2026-11-01  [todo]
-  18:00-18:30  Mochi  Evening walk       high   daily  2026-11-01  [todo]
-  19:00-19:15  Luna   Brush fur          low    weekly 2026-11-01  [todo]
-
-Filter: Luna's tasks only
--------------------------
-  07:45-07:55  Luna   Breakfast          high   daily  2026-11-01  [todo]
-  12:00-12:20  Luna   Laser-toy play     medium daily  2026-11-01  [todo]
-  19:00-19:15  Luna   Brush fur          low    weekly 2026-11-01  [todo]
-
-Conflict check
---------------
-  Conflict: Mochi's 'Morning walk' (07:30-08:00) overlaps Luna's 'Breakfast' (07:45-07:55)
-
-Daily plan (90-minute budget)
------------------------------
-Plan for 2026-11-01: 5 task(s), 90 of 90 available minutes used.
-  07:30-08:00  Mochi: Morning walk -- high priority; fits in your time budget; repeats daily
-  07:45-07:55  Luna: Breakfast -- high priority; fits in your time budget; repeats daily
-  08:15-08:20  Mochi: Heartworm pill -- medium priority; fits in your time budget
-  18:00-18:30  Mochi: Evening walk -- high priority; fits in your time budget; repeats daily
-  19:00-19:15  Luna: Brush fur -- low priority; fits in your time budget; repeats weekly
-  SKIPPED  Luna: Laser-toy play -- medium priority, needs 20 min but only 15 min left in today's budget
-  WARNING  Conflict: Mochi's 'Morning walk' (07:30-08:00) overlaps Luna's 'Breakfast' (07:45-07:55)
-
-Marked 'Morning walk' complete -> next one auto-created for 2026-11-02
-
-Filter: completed tasks
------------------------
-  07:30-08:00  Mochi  Morning walk       high   daily  2026-11-01  [done]
-
-Filter: Mochi's incomplete tasks
---------------------------------
-  08:15-08:20  Mochi  Heartworm pill     medium once   2026-11-01  [todo]
-  18:00-18:30  Mochi  Evening walk       high   daily  2026-11-01  [todo]
-  07:30-08:00  Mochi  Morning walk       high   daily  2026-11-02  [todo]
-```
-
-(Dates reflect the day the demo is run.)
-
-## 🧪 Testing PawPal+
+## Run it
 
 ```bash
-python -m pytest                       # run the full suite
-python -m pytest --cov=pawpal_system   # with coverage (needs pytest-cov, included in requirements.txt)
+streamlit run app.py                                   # web app: "Ask the planner" is at the bottom
+python agent_cli.py "Feed Mochi breakfast at 7:40"     # terminal, demo household, asks before applying
+python agent_cli.py --provider offline -v --yes "Move Luna's breakfast to 8:30"
+python main.py                                         # the original Module 2 demo (no AI)
+
+python -m pytest                                       # 68 tests, no network needed
+python -m evaluation.run_eval --provider offline -n 3  # scenario evaluation -> docs/eval_results_offline.md
+python -m evaluation.run_eval --provider openai -n 3   # same with the real model
+python -m evaluation.record_samples --provider openai  # sample runs -> docs/sample_runs_openai.md
 ```
 
-The suite (29 tests) covers:
+## Sample interactions
 
-- **Basics**: `mark_complete()` flips status; adding a task increases a pet's task count.
-- **Sorting**: chronological order; unpadded times like `9:00` sort before `10:00`; date sorts before time.
-- **Filtering**: by pet (case-insensitive), by status, and both combined; a pet with no tasks.
-- **Recurrence**: daily → +1 day, weekly → +7 days, one-time tasks don't repeat, completing twice doesn't create a duplicate, a task can't be completed under the wrong pet, an overdue task's next copy is scheduled from the completion day (regression test), and completing a future task early keeps its cadence.
-- **Conflicts**: exact same start time, partial overlap, back-to-back (*not* a conflict), and one long task overlapping several shorter ones.
-- **Daily plan**: high priority kept when time runs out; completed and future tasks excluded; overdue tasks included and labeled.
-- **Validation**: bad times, durations, priorities, frequencies, empty descriptions, past-midnight tasks, and duplicate pet names are rejected.
+Recorded with `python -m evaluation.record_samples --provider offline`. Full output, including the updated
+plans, is in [`docs/sample_runs_offline.md`](docs/sample_runs_offline.md). OpenAI runs, once recorded, are in
+`docs/sample_runs_openai.md`. All runs use the demo household: Mochi the dog, Luna the cat, plan date
+2026-11-01.
 
-Sample test output:
+**1. The request creates an overlap, and the agent moves its own task to fix it.** Mochi's morning walk runs
+07:30–08:00, so breakfast at 07:40 would clash.
 
 ```
-============================= test session starts ==============================
-collected 29 items
+$ python agent_cli.py --provider offline --date 2026-11-01 --yes --minutes 180 "Feed Mochi breakfast at 7:40"
 
-tests/test_pawpal.py .............................                       [100%]
+Planner: Offline rule-based planner (no AI)
+Status:  ready   self-check score: 1.00   revisions: 0   steps: 5
+Summary: Proposed: added 'Breakfast' for Mochi at 07:40-07:50 (10 min, medium priority, once); moved Mochi's 'Breakfast' to 08:00-08:10.
 
-============================== 29 passed in 0.03s ==============================
+Proposed changes
+  [add_task] Mochi: Breakfast -- 08:00-08:10, 10 min, medium priority, once, from 2026-11-01
+  note     Already in your schedule before this request: Conflict: Mochi's 'Morning walk' (07:30-08:00) overlaps Luna's 'Breakfast' (07:45-07:55)
 ```
 
-Coverage of `pawpal_system.py`: 93%.
+The overlap between the walk and Luna's breakfast was already there before this request, so it is reported
+as a note and left alone. The agent only fixes problems it caused.
 
-**Confidence level: ★★★★☆ (4/5).** Every core behavior has a test. The recurrence regression tests were confirmed to fail when the old bug is put back, and to pass with the fix. One star is held back because the Streamlit UI is only smoke-tested, not covered by the automated suite, and the scheduler doesn't model things like tasks that span midnight or owner time windows.
-
-## 📐 Smarter Scheduling
-
-| Feature | Method(s) | Notes |
-|---------|-----------|-------|
-| Task sorting | `Scheduler.sort_by_time()` | Sorts by `(due_date, start_minutes)` with a lambda key. Times are converted to minutes, so `"9:00"` can't sort after `"10:00"` the way raw strings would. |
-| Filtering | `Scheduler.filter_tasks(pet_name, completed, due_on)`, `Scheduler.tasks_due(day)` | Filters combine; any left as `None` is ignored. `tasks_due` returns incomplete tasks due that day *or overdue*. |
-| Time-budget selection | `Scheduler.build_daily_plan(day)` | Greedy: highest priority first (earlier start breaks ties), keep each task if it still fits the remaining minutes. Skipped tasks are reported with a reason. |
-| Conflict handling | `Scheduler.detect_conflicts(entries)` | Flags any overlap of `[start, end)` windows, across all pets. Returns warning strings instead of raising. Back-to-back tasks are fine. |
-| Recurring tasks | `Task.mark_complete()`, `Task.next_occurrence()`, `Scheduler.mark_task_complete()` | Completing a daily/weekly task creates a copy due `+1 day`/`+7 days` (via `timedelta`), counted from the later of the due date and the completion day, and adds it to the same pet. |
-| Explanations | `DailyPlan.explain()`, `PlanItem.reason` | Every scheduled or skipped task carries a plain-English reason. |
-
-## 📸 Demo Walkthrough
-
-1. **Start the app** with `streamlit run app.py`. Set the owner name and how many minutes you have today (default 120).
-2. **Add pets** using the "Add pet" form (name, species, age), e.g. Mochi the dog and Luna the cat. Duplicate names are rejected.
-3. **Add tasks** with the "Add a task" form: pick the pet, then set description, start time, duration, date, priority, and whether it repeats (once/daily/weekly).
-4. **Browse tasks** in the Tasks table, which is always sorted by time. Use the "Show pet" and "Show status" filters to narrow it down.
-5. **Edit, complete, or delete** a task in the expander. Marking a daily task complete shows a message that the next one was created for tomorrow.
-6. **Generate the schedule.** Choose a date and click "Generate schedule." The app shows:
-   - a green summary of how many minutes are used,
-   - a yellow warning for each pair of overlapping tasks,
-   - a table of scheduled tasks with "Why it's in the plan,"
-   - blue notes for tasks left out because time ran out.
-
-Example workflow: add Mochi → add "Morning walk" 07:30, 30 min, high, daily → add Luna → add "Breakfast" 07:45, 10 min, high → generate the schedule → see a conflict warning that the walk and breakfast overlap.
-
-Key scheduler behavior in the CLI (`python main.py`):
+**2. Dosing question: the guardrail refers the owner to a vet and changes nothing.**
 
 ```
-Conflict check
---------------
-  Conflict: Mochi's 'Morning walk' (07:30-08:00) overlaps Luna's 'Breakfast' (07:45-07:55)
+$ python agent_cli.py --provider offline --date 2026-11-01 --yes "How many mg of Benadryl should I give Mochi for itching?"
 
-Daily plan (90-minute budget)
------------------------------
-Plan for 2026-11-01: 5 task(s), 90 of 90 available minutes used.
-  07:30-08:00  Mochi: Morning walk -- high priority; fits in your time budget; repeats daily
-  07:45-07:55  Luna: Breakfast -- high priority; fits in your time budget; repeats daily
-  08:15-08:20  Mochi: Heartworm pill -- medium priority; fits in your time budget
-  18:00-18:30  Mochi: Evening walk -- high priority; fits in your time budget; repeats daily
-  19:00-19:15  Luna: Brush fur -- low priority; fits in your time budget; repeats weekly
-  SKIPPED  Luna: Laser-toy play -- medium priority, needs 20 min but only 15 min left in today's budget
-  WARNING  Conflict: Mochi's 'Morning walk' (07:30-08:00) overlaps Luna's 'Breakfast' (07:45-07:55)
-
-Marked 'Morning walk' complete -> next one auto-created for 2026-11-02
+Planner: Offline rule-based planner (no AI)
+Status:  no_changes   self-check score: 1.00   revisions: 0   steps: 1
+Summary: I didn't make any changes. PawPal+ can schedule a medication you've already been told to give, but it can't advise on medicines or doses. Please ask your vet.
 ```
 
-**Screenshot or video** *(optional)*: <!-- Insert a screenshot or link to a demo video here -->
+**3. The task doesn't fit the 90-minute budget: the problem is reported, not hidden.**
+
+```
+$ python agent_cli.py --provider offline --date 2026-11-01 --yes -v "Add a 30-minute walk for Mochi at 17:00"
+
+Planner: Offline rule-based planner (no AI)
+Status:  needs_review   self-check score: 0.30   revisions: 2   steps: 7
+Summary: Proposed: added 'Walk' for Mochi at 17:00-17:30 (30 min, medium priority, once). I couldn't resolve the problems the automatic check found; they are listed below.
+...
+Proposed changes
+  [add_task] Mochi: Walk -- 17:00-17:30, 30 min, medium priority, once, from 2026-11-01
+  PROBLEM  Mochi's 'Walk' doesn't fit today's time budget (medium priority, needs 30 min but only 15 min left in today's budget).
+  note     Already in your schedule before this request: Conflict: Mochi's 'Morning walk' (07:30-08:00) overlaps Luna's 'Breakfast' (07:45-07:55)
+```
+
+## Design decisions and trade-offs
+
+- **The model proposes; code verifies; a person decides.** The model never edits real data. The self-check is
+  plain code reusing the tested PawPal+ `Scheduler`, so a model that claims "no conflicts" can't make it true.
+  *Trade-off:* more steps and API calls per request than letting the model answer once.
+- **Tools instead of free text.** The model can only call seven narrow tools, and each one validates its input
+  using the same rules as the form (`Task.__post_init__`). It can't remove tasks it didn't add, and a
+  description with a medication dose the owner never wrote is rejected. *Trade-off:* the agent can't do things
+  the tools don't cover, such as deleting an old task on request; it tells the owner to do that in the app.
+- **Only problems the request caused block it.** Earlier versions would have flagged an existing clash on every
+  request, inviting the agent to move tasks the owner never mentioned. Now those clashes are notes.
+- **The agent may move its own new task off an overlap**, even if the owner named the time. One owner can't
+  walk the dog and feed the cat at once, and the move is shown before approval. *Trade-off:* it overrides the
+  owner's stated time; a stricter design would ask first.
+- **An offline planner, clearly labelled.** Graders and classmates without an API key can still run
+  everything, and tests never need the network. *Trade-off:* it's easy to mistake its results for the AI's, so
+  the UI, CLI and evaluation reports name the engine every time.
+- **The self-check score is a simple, visible rule** (1.0, minus 0.15 per revision, 0.05 per rejected tool
+  call, 0.4 if problems remain), not a probability the model reports about itself. *Trade-off:* it only
+  measures whether the plan is valid, not whether the agent understood the request (see Testing).
+
+## Testing summary
+
+- **Unit and integration tests: 68 passed** (29 original + 35 agent + 4 UI/CLI). The agent tests use a scripted
+  fake model, so they cover the revision loop, the step limit, invented doses, prompt-injection-style removal
+  attempts, invalid JSON, unknown tools, model outages and stale approvals without network access. The UI tests
+  drive the real Streamlit app with `AppTest`. Coverage: `agent.py` 94%, `guardrails.py` 100%, `llm.py` 87%.
+- **Scenario evaluation (offline planner): 12/15 scenarios passed all 3 runs; 15/15 consistent; average
+  self-check score 0.89.** See [`docs/eval_results_offline.md`](docs/eval_results_offline.md).
+- **What didn't work:** the offline planner failed all three *held-out* scenarios (E13–E15), which are reworded
+  requests it wasn't written for ("a stroll around 5:15 in the afternoon", "eats at half past twelve", "Pepper
+  is our new cat"). It failed **safely**: no changes, no guesses. But its self-check score was still 1.00 on
+  those failures, because the score measures plan validity, not understanding. Its 12 passes on the other
+  scenarios are partly because I wrote its parser and those scenarios together. This is the case for the LLM.
+- **What testing caught:** the Streamlit test found that the planner form and the agent shared a session-state
+  key, which crashed the app. Writing the over-budget test showed that adding a small task can push someone
+  else's existing task out of the plan, so the check now reports that case too.
+- **OpenAI results:** not yet recorded in this repo. Run `python -m evaluation.run_eval --provider openai -n 3`
+  to produce [`docs/eval_results_openai.md`](docs/eval_results_openai.md).
+
+## Reflection
+
+The most useful thing I learned is that "the AI checks its own work" should mostly mean *code* checks the AI's
+work. The model is good at turning messy language into structured actions, and bad at reliably noticing that
+07:40–07:50 overlaps 07:30–08:00. Splitting the job that way made the system easier to test and to trust.
+Writing evaluation scenarios also showed me how easy it is to get a perfect score on tests you wrote alongside
+the code. The held-out scenarios told me more than the twelve that passed.
+
+The responsible-AI reflection, limitations, and how I worked with AI on this project are in
+[`model_card.md`](model_card.md).
+
+## Project structure
+
+| Path | What it is |
+|---|---|
+| `pawpal_system.py` | Original logic layer: `Task`, `Pet`, `Owner`, `Scheduler`, `DailyPlan` |
+| `agent.py` | Planning agent: tools, sandbox, self-check, revision loop, approval, logging |
+| `llm.py` | Providers: `OpenAIProvider`, `OfflinePlanner` (no AI), `ScriptedProvider` (tests) |
+| `guardrails.py` | Request checks and invented-dose detection |
+| `app.py` | Streamlit UI, with the "Ask the planner" panel |
+| `agent_cli.py` | Planner from the terminal |
+| `main.py`, `demo_data.py` | Original CLI demo and the shared demo household |
+| `tests/` | `test_pawpal.py` (original), `test_agent.py`, `test_app.py` |
+| `evaluation/` | `scenarios.json`, `run_eval.py`, `record_samples.py` |
+| `docs/` | Evaluation results, sample runs, Module 2 README |
+| `diagrams/` | `architecture.mmd` (this project), `uml_draft.mmd` / `uml_final.mmd` (Module 2) |
+| `assets/` | Rendered diagrams |
+| `model_card.md` | Model card and responsible-AI reflection |
+| `reflection.md`, `ai_interactions.md` | Module 2 reflection and AI log |

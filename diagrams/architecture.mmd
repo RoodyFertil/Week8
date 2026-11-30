@@ -1,0 +1,37 @@
+flowchart TD
+    %% PawPal+ Planner: system architecture (input -> process -> output)
+
+    owner([Pet owner types a plain-English request]) --> ui["Streamlit app (app.py)<br/>or CLI (agent_cli.py)"]
+    ui --> guard_in{"Input guardrails (guardrails.py)<br/>empty or too long?"}
+    guard_in -->|yes: refused, model never called| ui
+    guard_in -->|no| agent["PlannerAgent loop (agent.py)"]
+
+    agent <-->|"messages + tool schemas /<br/>next turn with tool calls"| provider
+    subgraph provider["Model provider (llm.py)"]
+        openai["OpenAIProvider<br/>LLM with tool calling"]
+        offline["OfflinePlanner<br/>rule-based, no AI, no key needed"]
+    end
+
+    agent -->|"add_pet / add_task / move_task /<br/>remove_task (only its own tasks)"| tools["Tool executor<br/>validates every argument,<br/>rejects invented doses"]
+    tools --> sandbox[("Sandbox COPY of Owner<br/>pets + tasks")]
+    sandbox --> scheduler["Scheduler (pawpal_system.py)<br/>build_daily_plan + conflict_pairs"]
+    scheduler -->|"check_plan: overlaps,<br/>skipped tasks, minutes used"| agent
+
+    agent -->|model calls finish| verify{"Automatic check (code, not the model):<br/>did THIS request cause overlaps<br/>or push tasks out of the time budget?"}
+    verify -->|"yes and revisions left:<br/>problems sent back to the model"| agent
+    verify -->|"no problems, or out of revisions"| proposal["Proposal: changes, unresolved problems,<br/>notes, self-check score, step trace"]
+
+    proposal --> review{"HUMAN REVIEW<br/>owner approves or discards"}
+    review -->|discard| nothing["Nothing changes"]
+    review -->|"approve (refused if the schedule<br/>changed since the proposal)"| real[("Real Owner data")]
+    real --> plan["Daily plan with reasons<br/>and conflict warnings"]
+
+    agent -.->|every run and approval| logs[/"logs/agent_runs.jsonl"/]
+
+    subgraph testing["Testing and evaluation (how we know it works)"]
+        pytest["pytest: 68 tests<br/>scripted fake model, no network"]
+        evalh["evaluation/run_eval.py<br/>15 scenarios x N repeats"]
+        results[/"docs/eval_results_*.md"/]
+        evalh --> results
+    end
+    plan -.-> testing
