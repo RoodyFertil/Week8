@@ -67,6 +67,8 @@ def main(argv=None) -> int:
     if not result.can_approve:
         return 0 if result.status in ("no_changes", "refused") else 1
 
+    if result.issues and args.yes:
+        print(f"\nApplying despite {len(result.issues)} unresolved problem(s) because --yes was given.")
     answer = "y" if args.yes else input("\nApply these changes? [y/N] ").strip().lower()
     if answer != "y":
         print("Discarded. Nothing was changed.")

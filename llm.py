@@ -423,6 +423,8 @@ class OfflinePlanner(Provider):
         else:
             parts.append("I didn't make any changes.")
         parts.extend(failed)
+        if any(m["role"] == "user" and m["content"].startswith("Automatic check found problems") for m in messages):
+            parts.append("I couldn't resolve the problems the automatic check found; they are listed below.")
         parts.extend(notes)
         return Turn(None, [ToolCall(f"call_{n}_0", "finish", {"summary": " ".join(parts)})])
 
