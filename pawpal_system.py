@@ -254,25 +254,36 @@ class Scheduler:
         return self.sort_by_time(due)
 
     @staticmethod
-    def detect_conflicts(entries: list[Entry]) -> list[str]:
-        """Return a warning for every pair of tasks whose time windows overlap.
+    def conflict_pairs(entries: list[Entry]) -> list[tuple[Entry, Entry]]:
+        """Return every pair of entries whose [start, end) time windows overlap.
 
         Treats all entries as happening on the same day. Tasks for different pets
         still conflict, because one owner can't be in two places at once.
         Back-to-back tasks (one ends exactly when the next starts) do not conflict.
-        Returns warnings rather than raising, so a clash never crashes the app.
         """
         ordered = sorted(entries, key=lambda e: e[1].start_minutes)
-        warnings = []
-        for i, (pet_a, a) in enumerate(ordered):
-            for pet_b, b in ordered[i + 1:]:
-                if b.start_minutes >= a.end_minutes:
-                    break  # sorted by start, so nothing later can overlap `a` either
-                warnings.append(
-                    f"Conflict: {pet_a.name}'s '{a.description}' ({a.time}-{a.end_time}) "
-                    f"overlaps {pet_b.name}'s '{b.description}' ({b.time}-{b.end_time})"
-                )
-        return warnings
+        pairs = []
+        for i, first in enumerate(ordered):
+            for second in ordered[i + 1:]:
+                if second[1].start_minutes >= first[1].end_minutes:
+                    break  # sorted by start, so nothing later can overlap `first` either
+                pairs.append((first, second))
+        return pairs
+
+    @staticmethod
+    def describe_conflict(first: Entry, second: Entry) -> str:
+        """One readable warning line for an overlapping pair."""
+        (pet_a, a), (pet_b, b) = first, second
+        return (f"Conflict: {pet_a.name}'s '{a.description}' ({a.time}-{a.end_time}) "
+                f"overlaps {pet_b.name}'s '{b.description}' ({b.time}-{b.end_time})")
+
+    @classmethod
+    def detect_conflicts(cls, entries: list[Entry]) -> list[str]:
+        """Return a warning for every pair of tasks whose time windows overlap.
+
+        Returns warnings rather than raising, so a clash never crashes the app.
+        """
+        return [cls.describe_conflict(a, b) for a, b in cls.conflict_pairs(entries)]
 
     def mark_task_complete(self, pet_name: str, task: Task, on: Optional[date] = None) -> Optional[Task]:
         """Complete a pet's task (on `on`, default today); for daily/weekly tasks, add and return the next one."""

@@ -2,7 +2,8 @@
 
 from datetime import date
 
-from pawpal_system import Owner, Pet, Scheduler, Task
+from demo_data import build_demo_owner
+from pawpal_system import Scheduler
 
 
 def print_entries(title, entries):
@@ -21,20 +22,8 @@ def print_entries(title, entries):
 
 def main():
     today = date.today()
-    owner = Owner("Jordan", available_minutes=90)
-    mochi = Pet("Mochi", species="dog", age=3)
-    luna = Pet("Luna", species="cat", age=5)
-    owner.add_pet(mochi)
-    owner.add_pet(luna)
-
-    # Added deliberately out of order to show sorting.
-    mochi.add_task(Task("Evening walk", "18:00", 30, "high", "daily", today))
-    luna.add_task(Task("Brush fur", "19:00", 15, "low", "weekly", today))
-    mochi.add_task(Task("Morning walk", "07:30", 30, "high", "daily", today))
-    luna.add_task(Task("Breakfast", "07:45", 10, "high", "daily", today))  # overlaps the walk
-    mochi.add_task(Task("Heartworm pill", "08:15", 5, "medium", "once", today))
-    luna.add_task(Task("Laser-toy play", "12:00", 20, "medium", "daily", today))
-
+    owner = build_demo_owner(today)
+    mochi = owner.get_pet("Mochi")
     scheduler = Scheduler(owner)
 
     print_entries("All tasks (as entered)", scheduler.get_all_tasks())
