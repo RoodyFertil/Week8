@@ -52,8 +52,8 @@ always shows which one is in use.
 Python 3.10 or newer.
 
 ```bash
-git clone https://github.com/RoodyFertil/applied-ai-system-project.git
-cd applied-ai-system-project
+git clone https://github.com/RoodyFertil/Week8.git
+cd Week8
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
