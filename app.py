@@ -1,10 +1,14 @@
-"""PawPal+ Streamlit UI. All logic lives in pawpal_system.py; this file only wires it up."""
+"""PawPal+ Streamlit UI. Logic lives in pawpal_system.py and agent.py; this file only wires them up."""
 
+import json
 from dataclasses import replace
 from datetime import date, time
 
 import streamlit as st
 
+from agent import PlannerAgent, approve
+from guardrails import MAX_REQUEST_CHARS
+from llm import OfflinePlanner, ProviderError, get_provider
 from pawpal_system import FREQUENCIES, PRIORITY_RANK, Owner, Pet, Scheduler, Task
 
 st.set_page_config(page_title="PawPal+", page_icon="🐾", layout="centered")
@@ -28,6 +32,78 @@ def flash(kind: str, msg: str) -> None:
     """Show a message after the rerun that refreshes the page with new data."""
     st.session_state.flash = (kind, msg)
     st.rerun()
+
+
+STATUS_DISPLAY = {
+    "ready": ("success", "Ready for your review"),
+    "needs_review": ("warning", "Needs your attention: some problems weren't fixed"),
+    "no_changes": ("info", "No changes proposed"),
+    "refused": ("error", "Request not accepted"),
+    "error": ("error", "The planner failed"),
+}
+CHANGE_LABEL = {"add_pet": "New pet", "add_task": "Add task", "move_task": "Move task"}
+
+
+def get_planner() -> PlannerAgent:
+    """One agent per browser session. Falls back to the offline planner if the AI model can't start."""
+    if "planner_agent" not in st.session_state:
+        try:
+            provider = get_provider()
+        except ProviderError as e:
+            st.session_state.provider_warning = str(e)
+            provider = OfflinePlanner()
+        st.session_state.planner_agent = PlannerAgent(provider)
+    return st.session_state.planner_agent
+
+
+def render_planner(owner: Owner) -> None:
+    """The AI planner panel: request → proposal → human approve/discard."""
+    st.divider()
+    st.subheader("🤖 Ask the planner")
+    planner = get_planner()
+    st.caption(f"Engine: **{planner.provider.label}**. The planner proposes changes on a copy of your "
+               "schedule, checks them for overlaps and time budget, and changes nothing until you approve.")
+    if "provider_warning" in st.session_state:
+        st.warning(f"Couldn't start the AI model ({st.session_state.provider_warning}); using the offline planner.")
+
+    with st.form("planner"):
+        request = st.text_area("What do you need?", max_chars=MAX_REQUEST_CHARS,
+                               placeholder="e.g. Add a 30-minute walk for Mochi at 7:30 every day, and feed Luna at 7:45")
+        day = st.date_input("Plan for", value=date.today(), key="planner_day")
+        if st.form_submit_button("Propose changes", type="primary"):
+            with st.spinner("Planning…"):
+                st.session_state.agent_result = planner.run(owner, request, day)
+
+    result = st.session_state.get("agent_result")
+    if result is None:
+        return
+    kind, label = STATUS_DISPLAY[result.status]
+    getattr(st, kind)(f"**{label}.** {result.summary}")
+    if result.changes:
+        st.table([{"Change": CHANGE_LABEL[c.kind], "Pet": c.pet, "Task": c.description, "Details": c.detail}
+                  for c in result.changes])
+    for issue in result.issues:
+        st.warning(f"⚠️ {issue}")
+    for note in result.notes:
+        st.caption(f"ℹ️ {note}")
+    if result.status not in ("refused", "error"):
+        st.metric("Self-check score", f"{result.confidence:.2f}",
+                  help="1.0 minus 0.15 per revision, 0.05 per rejected tool call, and 0.4 if problems remain. "
+                       "A rule of thumb, not a probability.")
+    with st.expander(f"What the planner did ({len(result.steps)} steps, {result.revisions} revision(s))"):
+        for s in result.steps:
+            st.text(f"{s.n}. {'✓' if s.ok else '✗'} {s.tool}({json.dumps(s.arguments)})\n   → {s.result[:300]}")
+    c1, c2 = st.columns(2)
+    if c1.button("✅ Approve changes", disabled=not result.can_approve, type="primary"):
+        try:
+            changes = approve(owner, result)
+            st.session_state.pop("agent_result")
+            flash("success", f"Applied {len(changes)} change(s) from the planner.")
+        except ValueError as e:
+            st.error(str(e))
+    if c2.button("Discard proposal"):
+        st.session_state.pop("agent_result")
+        flash("info", "Discarded the planner's proposal. Nothing was changed.")
 
 
 def entry_label(entry) -> str:
@@ -63,7 +139,8 @@ with st.form("add_pet", clear_on_submit=True):
 if owner.pets:
     st.write(", ".join(f"**{p.name}** ({p.species}, {p.age}y, {p.task_count()} tasks)" for p in owner.pets))
 else:
-    st.info("No pets yet. Add one above to start scheduling tasks.")
+    st.info("No pets yet. Add one above, or tell the planner below (\"I have a dog named Mochi...\").")
+    render_planner(owner)
     st.stop()
 
 # --- Add task ----------------------------------------------------------------
@@ -158,3 +235,5 @@ if st.button("Generate schedule", type="primary"):
                 st.info(f"{i.pet.name}: {i.task.description} — {i.reason}")
         with st.expander("Plain-text explanation"):
             st.code(plan.explain(), language=None)
+
+render_planner(owner)
