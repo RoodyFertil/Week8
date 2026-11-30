@@ -30,7 +30,7 @@ A busy pet owner needs help staying consistent with pet care. They want an assis
 | `app.py` | Streamlit UI wired to the logic layer |
 | `tests/test_pawpal.py` | Automated pytest suite |
 | `diagrams/uml_draft.mmd` | Phase 1 draft class diagram (the initial four-class design) |
-| `diagrams/uml_final.mmd` | Mermaid class diagram of the final design (`uml_final.png` is a rendered copy) |
+| `diagrams/uml_final.mmd` | Mermaid class diagram of the final design (`assets/uml_final.png` is a rendered copy) |
 
 ## Getting started
 
